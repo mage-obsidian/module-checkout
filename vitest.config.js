@@ -19,6 +19,12 @@ export default defineConfig({
     resolve: {
         alias: {
             "mage-obsidian/runtime": frameworkPath("packages/js-package-utils/src/runtime"),
+            "MageObsidian_ModernFrontend::js/payload": frameworkPath(
+                "packages/module-modern-frontend/src/view/frontend/web/js/payload.ts",
+            ),
+            "MageObsidian_ModernFrontend::js/safe-html": frameworkPath(
+                "packages/module-modern-frontend/src/view/frontend/web/js/safe-html.ts",
+            ),
             "MageObsidian_Storefront::form/Field": fileURLToPath(
                 new URL("../module-storefront/src/view/frontend/web/components/form/Field.vue", import.meta.url),
             ),
@@ -73,6 +79,9 @@ export default defineConfig({
             // The checkout REST wrapper is the real file (the store drives it
             // through a mocked fetch); the foundation's address helper + form are
             // stubbed so this repo tests itself without the sibling.
+            "MageObsidian_Checkout::js/renderer-source": fileURLToPath(
+                new URL("./src/view/frontend/web/js/renderer-source.ts", import.meta.url),
+            ),
             "MageObsidian_Checkout::js/useCheckoutApi": fileURLToPath(
                 new URL("./src/view/frontend/web/js/useCheckoutApi.ts", import.meta.url),
             ),
@@ -131,6 +140,7 @@ export default defineConfig({
     test: {
         environment: "happy-dom",
         globals: true,
+        setupFiles: ["src/Test/Js/setup-safe-html.ts"],
         include: ["src/view/frontend/web/**/*.test.{js,ts}"],
     },
 });

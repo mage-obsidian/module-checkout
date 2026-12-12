@@ -20,6 +20,13 @@
             </argument>
         </arguments>
     </type>
+    <type name="MageObsidian\ModernFrontend\ViewModel\SectionDataConfig">
+        <arguments>
+            <argument name="sessionSections" xsi:type="array">
+                <item name="obsidian-checkout" xsi:type="string">obsidian-checkout</item>
+            </argument>
+        </arguments>
+    </type>
     <!--
       Keeps the checkout out of the page cache on the uncached paths (flag off,
       or ?obsidian_shell=0). See the plugin for why this is not a layout handle.
@@ -35,6 +42,12 @@
                 <item name="checkout_summary_config_provider" xsi:type="string">checkout_summary_config_provider</item>
                 <item name="vault_cards_config_provider" xsi:type="string">vault_cards_config_provider</item>
                 <item name="persistent_checkout_config_provider" xsi:type="string">persistent_checkout_config_provider</item>
+            </argument>
+            <argument name="storeScoped" xsi:type="array">
+                <item name="ccform" xsi:type="string">ccform</item>
+                <item name="cc_card_config_provider" xsi:type="string">cc_card_config_provider</item>
+                <item name="offline_payment_instructions_config_provider" xsi:type="string">offline_payment_instructions_config_provider</item>
+                <item name="offline_payment_checkmo_config_provider" xsi:type="string">offline_payment_checkmo_config_provider</item>
             </argument>
         </arguments>
     </type>

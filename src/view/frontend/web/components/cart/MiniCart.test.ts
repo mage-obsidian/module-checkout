@@ -39,7 +39,7 @@ const PROPS = {
 };
 
 const ITEM = {
-    item_id: 15,
+    item_id: "15",
     product_name: "Chaz Hoodie",
     product_url: "/chaz-hoodie.html",
     product_price: "$52.00",
@@ -62,6 +62,60 @@ beforeEach(() => {
 });
 afterEach(() => {
     document.body.innerHTML = "";
+});
+
+const DEV_LINE_PRICE =
+    '\n\n    <span class="price-excluding-tax" data-label="Excl.&#x20;Tax">\n' +
+    '            <span class="minicart-price">\n' +
+    '            <span class="price">$45.00</span>        </span>\n\n        </span>\n\n';
+
+const DEV_SUBTOTAL = '<span class="price">$45.00</span>';
+
+async function openBag(section: Record<string, unknown>) {
+    __setSection("cart", section);
+    const trigger = addTrigger();
+    mount(MiniCart, { props: PROPS, attachTo: document.body });
+    trigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+    await nextTick();
+    return {
+        line: document.querySelector(".minicart-line-price") as HTMLElement,
+        subtotal: document.querySelector("footer .minicart-value") as HTMLElement,
+    };
+}
+
+describe("MiniCart prices", () => {
+    it("keeps the structure of the prices the platform renders", async () => {
+        const { line, subtotal } = await openBag({
+            summary_count: 1,
+            subtotal: DEV_SUBTOTAL,
+            items: [{ ...ITEM, qty: 1, product_price: DEV_LINE_PRICE }],
+        });
+
+        expect(
+            line.querySelector('.price-excluding-tax[data-label="Excl. Tax"] > .minicart-price > .price')
+                ?.textContent,
+        ).toBe("$45.00");
+        expect(subtotal.innerHTML).toBe(DEV_SUBTOTAL);
+    });
+
+    it("filters hostile markup in the line price and the subtotal", async () => {
+        const { line, subtotal } = await openBag({
+            summary_count: 1,
+            subtotal: '<span class="price">$45.00</span><img src="x" onerror="alert(1)">',
+            items: [
+                {
+                    ...ITEM,
+                    qty: 1,
+                    product_price:
+                        '<span class="price" style="position:fixed" id="x">$45.00</span>' +
+                        "<script>alert(2)</script>",
+                },
+            ],
+        });
+
+        expect(line.innerHTML).toBe('<span class="price">$45.00</span>');
+        expect(subtotal.innerHTML).toBe('<span class="price">$45.00</span>');
+    });
 });
 
 describe("MiniCart", () => {
@@ -105,7 +159,7 @@ describe("MiniCart", () => {
     it("flattens array option values and strips price markup (bundle/downloadable)", async () => {
         const bundle = {
             ...ITEM,
-            item_id: 16,
+            item_id: "16",
             product_name: "Sprite Yoga Kit",
             options: [
                 { label: "Sprite Stasis Ball", value: ['1 x Sprite Stasis Ball <span class="price">$27.00</span>'] },
@@ -125,6 +179,27 @@ describe("MiniCart", () => {
         expect(text).toContain("Episode 1, Episode 2");
     });
 
+    it("shows a quantity that arrives as decimal text as a whole number", async () => {
+        __setSection("cart", { summary_count: 2, subtotal: "$104.00", items: [{ ...ITEM, qty: "2.0000" }] });
+        const trigger = addTrigger();
+        const wrapper = mount(MiniCart, { props: PROPS, attachTo: document.body });
+        trigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+        await nextTick();
+
+        expect(wrapper.findAll("input")[0].element.value).toBe("2");
+    });
+
+    it("drops a line that is not an object and keeps the others", async () => {
+        __setSection("cart", { summary_count: 2, subtotal: "$104.00", items: [null, ITEM, "oops"] });
+        const trigger = addTrigger();
+        mount(MiniCart, { props: PROPS, attachTo: document.body });
+        trigger.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+        await nextTick();
+
+        expect(document.body.textContent).toContain("Chaz Hoodie");
+        expect(document.querySelectorAll(".minicart-options")).toHaveLength(1);
+    });
+
     it("increments quantity via useCart with the sidebar update URL", async () => {
         __setSection("cart", { summary_count: 2, subtotal: "$104.00", items: [ITEM] });
         const trigger = addTrigger();
@@ -138,7 +213,7 @@ describe("MiniCart", () => {
         await vi.waitFor(() =>
             expect(__calls.at(-1)).toEqual({
                 type: "updateItemQty",
-                itemId: 15,
+                itemId: "15",
                 qty: 3,
                 action: "/checkout/sidebar/updateItemQty",
             }),
@@ -158,7 +233,7 @@ describe("MiniCart", () => {
         }
 
         await vi.waitFor(() => expect(__calls).toHaveLength(1));
-        expect(__calls[0]).toMatchObject({ type: "updateItemQty", itemId: 15, qty: 7 });
+        expect(__calls[0]).toMatchObject({ type: "updateItemQty", itemId: "15", qty: 7 });
         expect(wrapper.findAll("input")[0].element.value).toBe("7");
     });
 
@@ -183,7 +258,7 @@ describe("MiniCart", () => {
 
         expect(__calls.at(-1)).toEqual({
             type: "removeItem",
-            itemId: 15,
+            itemId: "15",
             action: "/checkout/sidebar/removeItem",
         });
     });
@@ -246,7 +321,7 @@ describe("MiniCart", () => {
 });
 
 describe("MiniCart optimistic mutations", () => {
-    const OTHER = { ...ITEM, item_id: 16, product_name: "Aero Pant", qty: 1 };
+    const OTHER = { ...ITEM, item_id: "16", product_name: "Aero Pant", qty: 1 };
 
     beforeEach(() => {
         __reset();
@@ -275,7 +350,7 @@ describe("MiniCart optimistic mutations", () => {
         expect(wrapper.text()).not.toContain("Chaz Hoodie");
         expect(wrapper.get("h2").text()).toContain("(1)");
         expect(__calls).toEqual([
-            { type: "removeItem", itemId: 15, action: PROPS.removeUrl },
+            { type: "removeItem", itemId: "15", action: PROPS.removeUrl },
         ]);
     });
 
@@ -316,7 +391,7 @@ describe("MiniCart optimistic mutations", () => {
         expect(wrapper.get("h2").text()).toContain("(4)");
         await vi.waitFor(() =>
             expect(__calls).toEqual([
-                { type: "updateItemQty", itemId: 15, qty: 3, action: PROPS.updateUrl },
+                { type: "updateItemQty", itemId: "15", qty: 3, action: PROPS.updateUrl },
             ]),
         );
     });
@@ -414,7 +489,7 @@ describe("MiniCart add-to-cart flow", () => {
     });
 
     it("marks the line whose quantity grew, and only that one", async () => {
-        const other = { ...ITEM, item_id: 16, product_name: "Aero Pant", qty: 1 };
+        const other = { ...ITEM, item_id: "16", product_name: "Aero Pant", qty: 1 };
         mountBag([ITEM, other], 3);
         await nextTick();
 
