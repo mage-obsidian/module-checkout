@@ -85,6 +85,9 @@ export default defineConfig({
             "MageObsidian_Checkout::js/useCheckoutApi": fileURLToPath(
                 new URL("./src/view/frontend/web/js/useCheckoutApi.ts", import.meta.url),
             ),
+            "MageObsidian_Checkout::js/pickup-carrier": fileURLToPath(
+                new URL("./src/view/frontend/web/js/pickup-carrier.ts", import.meta.url),
+            ),
             "MageObsidian_Checkout::js/tax-display": fileURLToPath(
                 new URL("./src/view/frontend/web/js/tax-display.ts", import.meta.url),
             ),
@@ -101,6 +104,12 @@ export default defineConfig({
             ),
             "MageObsidian_Storefront::js/currency": fileURLToPath(
                 new URL("../module-storefront/src/view/frontend/web/js/currency.ts", import.meta.url),
+            ),
+            "MageObsidian_Storefront::js/analytics-events": fileURLToPath(
+                new URL("../module-storefront/src/view/frontend/web/js/analytics-events.ts", import.meta.url),
+            ),
+            "MageObsidian_Storefront::js/total-rows": fileURLToPath(
+                new URL("../module-storefront/src/view/frontend/web/js/total-rows.ts", import.meta.url),
             ),
             "MageObsidian_Storefront::js/address": fileURLToPath(
                 new URL("../module-storefront/src/view/frontend/web/js/address.ts", import.meta.url),
@@ -131,6 +140,18 @@ export default defineConfig({
             ),
             "MageObsidian_Checkout::checkout/PaymentMethodRenderer": fileURLToPath(
                 new URL("./src/view/frontend/web/components/checkout/PaymentMethodRenderer.vue", import.meta.url),
+            ),
+            "MageObsidian_Checkout::js/checkout-slots": fileURLToPath(
+                new URL("./src/view/frontend/web/js/checkout-slots.ts", import.meta.url),
+            ),
+            "MageObsidian_Checkout::js/useCheckoutExtension": fileURLToPath(
+                new URL("./src/view/frontend/web/js/useCheckoutExtension.ts", import.meta.url),
+            ),
+            "MageObsidian_Checkout::checkout/CheckoutSlot": fileURLToPath(
+                new URL("./src/view/frontend/web/components/checkout/CheckoutSlot.vue", import.meta.url),
+            ),
+            "MageObsidian_Checkout::checkout/SlotBoundary": fileURLToPath(
+                new URL("./src/view/frontend/web/components/checkout/SlotBoundary.vue", import.meta.url),
             ),
             "MageObsidian_Checkout::checkout/Agreements": fileURLToPath(
                 new URL("./src/view/frontend/web/components/checkout/Agreements.vue", import.meta.url),

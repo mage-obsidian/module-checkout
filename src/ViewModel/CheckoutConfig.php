@@ -17,6 +17,7 @@ use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\Pricing\PriceCurrencyInterface;
 use Magento\Store\Model\ScopeInterface;
 use Magento\Framework\View\Element\Block\ArgumentInterface;
+use MageObsidian\Checkout\Api\CheckoutExtensionConfigInterface;
 use MageObsidian\Checkout\Model\Payment\MethodConfig;
 use MageObsidian\Checkout\Model\Payment\MethodData;
 use MageObsidian\Checkout\Model\Shell\Gate;
@@ -28,6 +29,8 @@ use Magento\Quote\Model\QuoteIdMaskFactory;
 use Magento\Quote\Model\QuoteIdToMaskedQuoteIdInterface;
 use Magento\Quote\Model\ResourceModel\Quote\QuoteIdMask as QuoteIdMaskResource;
 use Magento\Store\Model\StoreManagerInterface;
+use MageObsidian\Storefront\Model\MoneyFormatter;
+use MageObsidian\Storefront\Model\Totals\TotalRowPolicy;
 use MageObsidian\Storefront\ViewModel\ReCaptcha;
 use Throwable;
 
@@ -69,6 +72,7 @@ class CheckoutConfig implements ArgumentInterface
      * @param CustomerSession $customerSession
      * @param StoreManagerInterface $storeManager
      * @param PriceCurrencyInterface $priceCurrency
+     * @param MoneyFormatter $moneyFormatter
      * @param QuoteIdToMaskedQuoteIdInterface $quoteIdToMaskedQuoteId
      * @param QuoteIdMaskFactory $quoteIdMaskFactory
      * @param QuoteIdMaskResource $quoteIdMaskResource
@@ -82,12 +86,15 @@ class CheckoutConfig implements ArgumentInterface
      * @param ReCaptcha $reCaptcha
      * @param FormAttributes $formAttributes
      * @param TaxDisplay $taxDisplay
+     * @param array<string, object> $extensions
+     * @param TotalRowPolicy|null $totalRowPolicy
      */
     public function __construct(
         private readonly CheckoutSession $checkoutSession,
         private readonly CustomerSession $customerSession,
         private readonly StoreManagerInterface $storeManager,
         private readonly PriceCurrencyInterface $priceCurrency,
+        private readonly MoneyFormatter $moneyFormatter,
         private readonly QuoteIdToMaskedQuoteIdInterface $quoteIdToMaskedQuoteId,
         private readonly QuoteIdMaskFactory $quoteIdMaskFactory,
         private readonly QuoteIdMaskResource $quoteIdMaskResource,
@@ -100,7 +107,9 @@ class CheckoutConfig implements ArgumentInterface
         private readonly Gate $gate,
         private readonly ReCaptcha $reCaptcha,
         private readonly FormAttributes $formAttributes,
-        private readonly TaxDisplay $taxDisplay
+        private readonly TaxDisplay $taxDisplay,
+        private readonly array $extensions = [],
+        private readonly ?TotalRowPolicy $totalRowPolicy = null
     ) {
     }
 
@@ -204,6 +213,7 @@ class CheckoutConfig implements ArgumentInterface
             'couponRecaptcha' => $this->reCaptcha->configFor(self::COUPON_RECAPTCHA_FORM),
             'addressFields' => $this->formAttributes->checkoutConfig(),
             'taxDisplay' => $this->taxDisplay->getConfig(),
+            'totalRowPolicy' => $this->totalRowPolicy?->toArray() ?? [],
         ];
     }
 
@@ -226,8 +236,26 @@ class CheckoutConfig implements ArgumentInterface
             'shipping' => $this->quoteShipping($quote),
             'paymentData' => $this->methodData->getData(),
             'addresses' => $isLoggedIn ? $this->addressBook() : [],
+            'extensions' => $this->extensionConfig(),
             'context' => $this->context(),
         ];
+    }
+
+    private function extensionConfig(): array
+    {
+        $config = [];
+        foreach ($this->extensions as $slot => $extension) {
+            if (!$extension instanceof CheckoutExtensionConfigInterface) {
+                continue;
+            }
+            try {
+                $config[(string)$slot] = $extension->getConfig();
+            } catch (Throwable) {
+                continue;
+            }
+        }
+
+        return $config;
     }
 
     /**
@@ -268,6 +296,7 @@ class CheckoutConfig implements ArgumentInterface
                     'suffix' => (string)$address->getSuffix(),
                     'fax' => (string)$address->getFax(),
                     'vatId' => (string)$address->getVatId(),
+                    'customAttributes' => $this->customAttributes($address),
                 ],
                 'method' => $this->shippingMethod((string)$address->getShippingMethod()),
                 'email' => $this->quoteEmail($quote, $address),
@@ -367,7 +396,22 @@ class CheckoutConfig implements ArgumentInterface
             'suffix' => (string)$address->getSuffix(),
             'fax' => (string)$address->getFax(),
             'vatId' => (string)$address->getVatId(),
+            'customAttributes' => $this->customAttributes($address),
         ];
+    }
+
+    private function customAttributes(mixed $address): array
+    {
+        $attributes = [];
+        foreach ((array)$address->getCustomAttributes() as $attribute) {
+            $code = (string)$attribute->getAttributeCode();
+            $value = $attribute->getValue();
+            if ($code !== '' && (is_scalar($value) || $value === null)) {
+                $attributes[$code] = (string)$value;
+            }
+        }
+
+        return $attributes;
     }
 
     /**
@@ -522,8 +566,8 @@ class CheckoutConfig implements ArgumentInterface
         return [
             'items' => $items,
             'itemCount' => count($items),
-            'subtotal' => (string)$this->priceCurrency->format((float)$quote->getSubtotal(), false),
-            'grandTotal' => (string)$this->priceCurrency->format((float)$quote->getGrandTotal(), false),
+            'subtotal' => $this->moneyFormatter->format((float)$quote->getSubtotal(), false),
+            'grandTotal' => $this->moneyFormatter->format((float)$quote->getGrandTotal(), false),
         ];
     }
 
@@ -550,6 +594,7 @@ class CheckoutConfig implements ArgumentInterface
             'payment' => [],
             'recaptcha' => [],
             'couponRecaptcha' => [],
+            'totalRowPolicy' => [],
         ];
     }
 
@@ -569,6 +614,7 @@ class CheckoutConfig implements ArgumentInterface
             'shipping' => ['address' => null, 'method' => ['carrier_code' => '', 'method_code' => ''], 'email' => ''],
             'paymentData' => [],
             'addresses' => [],
+            'extensions' => [],
             'context' => ['storeCode' => '', 'currencyCode' => ''],
         ];
     }

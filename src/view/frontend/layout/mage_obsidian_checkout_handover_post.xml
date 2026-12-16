@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!--
+ This file is part of the MageObsidian - Checkout project.
+
+ SPDX-FileCopyrightText: 2026 Jeanmarcos Juarez
+ SPDX-License-Identifier: MIT
+-->
+<page layout="1column" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:noNamespaceSchemaLocation="urn:magento:framework:View/Layout/etc/page_configuration.xsd">
+    <head>
+        <title>Continue to payment</title>
+        <meta name="robots" content="NOINDEX,NOFOLLOW"/>
+    </head>
+    <body>
+        <referenceBlock name="page.main.title" remove="true"/>
+        <referenceContainer name="content">
+            <block class="MageObsidian\ModernFrontend\Block\Template" name="obsidian.handover.post"
+                   template="MageObsidian_Checkout::handover/post.twig" cacheable="false">
+                <arguments>
+                    <argument name="handover" xsi:type="object">MageObsidian\Checkout\ViewModel\HandoverPost</argument>
+                </arguments>
+            </block>
+        </referenceContainer>
+    </body>
+</page>

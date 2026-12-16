@@ -5,7 +5,7 @@
  SPDX-License-Identifier: MIT
 -->
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, useId } from "vue";
 import { useCheckout, CheckoutStep } from "MageObsidian_Checkout::js/useCheckout";
 import AddressForm from "MageObsidian_Storefront::form/AddressForm";
 import PaymentMethodRenderer from "MageObsidian_Checkout::checkout/PaymentMethodRenderer";
@@ -50,6 +50,9 @@ const props = withDefaults(
 
 const checkout = useCheckout();
 const billingForm = ref<{ validate: () => boolean } | null>(null);
+const blockerId = useId();
+const blocker = ref<HTMLElement | null>(null);
+const methodGroup = ref<HTMLElement | null>(null);
 const t = (key: keyof PaymentLabels, fallback: string): string => props.labels?.[key] ?? fallback;
 
 // Native parity for `checkout/options/display_billing_address_on`: value 0
@@ -77,7 +80,22 @@ function pickBilling(value: string): void {
     checkout.selectBillingAddress(value === "" ? null : Number(value));
 }
 
+const isBlocked = computed(() => !checkout.selectedPayment || !checkout.selectedMethodReady);
+const showBlocker = computed(() => Boolean(checkout.selectedPayment) && !checkout.selectedMethodReady);
+
+function focusBlocker(): void {
+    if (blocker.value) {
+        blocker.value.focus();
+        return;
+    }
+    methodGroup.value?.querySelector<HTMLElement>("input, button, [tabindex]")?.focus();
+}
+
 function toReview(): void {
+    if (isBlocked.value) {
+        focusBlocker();
+        return;
+    }
     if (!showBillingForm.value || billingForm.value?.validate()) {
         checkout.goToStep(CheckoutStep.Review);
     }
@@ -88,12 +106,12 @@ function toReview(): void {
     <div class="flex flex-col gap-10">
         <section aria-labelledby="payment-methods-heading">
             <h3 id="payment-methods-heading" class="mb-4 font-mono text-xs uppercase tracking-label text-ink-soft">
-                {{ t("methodsHeading", "Payment method") }}
+                {{ t("methodsHeading", "Payment Method") }}
             </h3>
             <p v-if="checkout.offeredMethods.length === 0" class="font-mono text-sm text-ink-soft">
                 {{ t("noMethods", "No payment methods available.") }}
             </p>
-            <div v-else class="flex flex-col gap-3" role="radiogroup" :aria-label="t('methodsHeading', 'Payment method')">
+            <div v-else ref="methodGroup" class="flex flex-col gap-3" role="radiogroup" :aria-label="t('methodsHeading', 'Payment Method')">
                 <template v-for="method in checkout.offeredMethods" :key="method.code">
                     <PaymentMethodRenderer
                         v-if="checkout.rendererFor(method.code)"
@@ -101,6 +119,7 @@ function toReview(): void {
                         :code="method.code"
                         :title="method.title"
                         :component="checkout.rendererFor(method.code).component"
+                        :scripts="checkout.rendererFor(method.code).scripts"
                         :selected="checkout.selectedPayment === method.code"
                         :config="checkout.configFor(method.code)"
                         :customer-data="checkout.dataFor(method.code)"
@@ -125,7 +144,7 @@ function toReview(): void {
 
         <section v-if="billingVisible" aria-labelledby="billing-heading">
             <h3 id="billing-heading" class="mb-4 font-mono text-xs uppercase tracking-label text-ink-soft">
-                {{ t("billingHeading", "Billing address") }}
+                {{ t("billingHeading", "Billing Address") }}
             </h3>
             <p
                 v-if="checkout.displayBillingOnPayment && selectedMethodTitle"
@@ -162,7 +181,10 @@ function toReview(): void {
         </section>
 
         <p
-            v-if="checkout.selectedPayment && !checkout.selectedMethodReady"
+            v-if="showBlocker"
+            :id="blockerId"
+            ref="blocker"
+            tabindex="-1"
             data-method-blocker
             role="alert"
             class="font-mono text-sm text-sale"
@@ -173,11 +195,12 @@ function toReview(): void {
         <button
             v-if="!hideAdvance"
             type="button"
-            :disabled="!checkout.selectedPayment || !checkout.selectedMethodReady"
+            :aria-disabled="isBlocked ? 'true' : undefined"
+            :aria-describedby="isBlocked && showBlocker ? blockerId : undefined"
             class="checkout-cta btn btn--solid btn--lg btn--block lg:w-fit"
             @click="toReview"
         >
-            {{ t("continue", "Review order") }}
+            {{ t("continue", "Review Order") }}
         </button>
     </div>
 </template>

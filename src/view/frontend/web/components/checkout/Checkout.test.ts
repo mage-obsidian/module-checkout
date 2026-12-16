@@ -49,10 +49,11 @@ describe("Checkout.vue", () => {
         __reset();
     });
 
-    function render(config = CONFIG, labels = {}) {
+    function render(config = CONFIG, labels = {}, attached = false) {
         return track(mount(Checkout, {
             props: { config, labels },
             global: { plugins: [pinia] },
+            ...(attached ? { attachTo: document.body } : {}),
         }));
     }
 
@@ -82,6 +83,91 @@ describe("Checkout.vue", () => {
         expect(items[3].attributes("data-state")).toBe("pending");
     });
 
+
+    it("makes the step heading a focus target", () => {
+        const wrapper = render();
+
+        expect(wrapper.get("#checkout-step-heading").attributes("tabindex")).toBe("-1");
+    });
+
+    it("moves focus to the new step's heading and announces it politely", async () => {
+        const wrapper = render(CONFIG, { stepShipping: "Shipping" }, true);
+        const checkout = useCheckout();
+        const announcer = wrapper.get("[data-checkout-step-announcer]");
+        expect(announcer.attributes("aria-live")).toBe("polite");
+        expect(announcer.text()).toBe("");
+
+        checkout.goToStep("shipping");
+        await settle();
+
+        expect(document.activeElement).toBe(wrapper.get("#checkout-step-heading").element);
+        expect(announcer.text()).toBe("Step 2 of 4: Shipping");
+    });
+
+    it("does not announce or take focus on first paint", () => {
+        const before = document.activeElement;
+        const wrapper = render();
+
+        expect(wrapper.get("[data-checkout-step-announcer]").text()).toBe("");
+        expect(document.activeElement).toBe(before);
+    });
+
+    it("renders no error summary while nothing has failed", () => {
+        expect(render().find("[data-checkout-error-summary]").exists()).toBe(false);
+    });
+
+    it("lists a failed order in an alert summary and focuses it", async () => {
+        const wrapper = render(CONFIG, {}, true);
+        const checkout = useCheckout();
+
+        checkout.orderError = "The billing address is missing required details.";
+        await settle();
+
+        const summary = wrapper.get("[data-checkout-error-summary]");
+        expect(summary.attributes("role")).toBe("alert");
+        expect(summary.attributes("tabindex")).toBe("-1");
+        expect(summary.text()).toContain("The billing address is missing required details.");
+        expect(document.activeElement).toBe(summary.element);
+    });
+
+    it("lists each message once and links the fields still missing", async () => {
+        const wrapper = render();
+        const checkout = useCheckout();
+
+        checkout.error = "Request failed";
+        checkout.orderError = "Request failed";
+        await settle();
+
+        const summary = wrapper.get("[data-checkout-error-summary]");
+        expect(summary.findAll("li").filter((li) => li.text() === "Request failed")).toHaveLength(1);
+        expect(summary.find('[data-error-field="email"]').exists()).toBe(true);
+        expect(summary.find('[data-error-field="firstname"]').exists()).toBe(true);
+    });
+
+    it("sends the shopper to the field behind the item they pick", async () => {
+        const wrapper = render(CONFIG, {}, true);
+        const checkout = useCheckout();
+        const email = document.createElement("input");
+        email.id = "checkout-email";
+        document.body.append(email);
+
+        checkout.orderError = "Something is missing.";
+        await settle();
+        await wrapper.get('[data-error-field="email"]').trigger("click");
+
+        expect(document.activeElement).toBe(email);
+        email.remove();
+    });
+
+    it("leaves the coupon error to its own field", async () => {
+        const wrapper = render();
+        const checkout = useCheckout();
+
+        checkout.couponError = "The coupon code isn't valid.";
+        await settle();
+
+        expect(wrapper.find("[data-checkout-error-summary]").exists()).toBe(false);
+    });
 
     it("keeps the total in front of the shopper on a phone, where the summary is below the fold", () => {
         const wrapper = render();
@@ -173,7 +259,7 @@ describe("Checkout.vue", () => {
 
     it("names the last step after the order review, not a product review", () => {
         const wrapper = render();
-        expect(wrapper.findAll(".step-rail__item")[3].text()).toContain("Order review");
+        expect(wrapper.findAll(".step-rail__item")[3].text()).toContain("Order Review");
     });
 
     it("uses provided i18n labels", () => {
@@ -517,14 +603,14 @@ describe("Checkout.vue — empty cart on a cached shell", () => {
     // measured: with the shell on, an empty-cart visitor gets 200 instead of 302.
     it("sends an empty cart to the bag page, restoring the native redirect", async () => {
         __setSection("obsidian-checkout", EMPTY_SECTION);
-        mount(Checkout, { props: { config: PUBLIC_ONLY, labels: {} }, global: { plugins: [pinia] } });
+        track(mount(Checkout, { props: { config: PUBLIC_ONLY, labels: {} }, global: { plugins: [pinia] } }));
         await settle();
 
         expect(window.location.assign).toHaveBeenCalledWith("https://shop.test/checkout/cart/");
     });
 
     it("does not redirect while the quote is still unknown", async () => {
-        mount(Checkout, { props: { config: PUBLIC_ONLY, labels: {} }, global: { plugins: [pinia] } });
+        track(mount(Checkout, { props: { config: PUBLIC_ONLY, labels: {} }, global: { plugins: [pinia] } }));
         await nextTick();
 
         expect(window.location.assign).not.toHaveBeenCalled();
@@ -535,7 +621,7 @@ describe("Checkout.vue — empty cart on a cached shell", () => {
             ...EMPTY_SECTION,
             quote: { items: [{ id: 1, name: "X", qty: 1, rowTotal: "$1.00" }], subtotal: "$1.00", grandTotal: "$1.00" },
         });
-        mount(Checkout, { props: { config: PUBLIC_ONLY, labels: {} }, global: { plugins: [pinia] } });
+        track(mount(Checkout, { props: { config: PUBLIC_ONLY, labels: {} }, global: { plugins: [pinia] } }));
         await nextTick();
 
         expect(window.location.assign).not.toHaveBeenCalled();
@@ -635,6 +721,66 @@ describe("Checkout.vue — an unsynced snapshot cannot decide the cart is empty"
         await nextTick();
 
         expect(window.location.assign).toHaveBeenCalledWith("https://shop.test/checkout/cart/");
+    });
+
+    it("hydrates cold-start obsidian-checkout immediately when partial reload completes while global store remains stale", async () => {
+        __setStale(true);
+        reload.impl = async (names?: unknown) => {
+            if (Array.isArray(names) && names.includes("obsidian-checkout")) {
+                __setSection("obsidian-checkout", FILLED_SECTION);
+            }
+        };
+
+        const wrapper = render();
+        await settle();
+
+        expect(useCheckout().ready).toBe(true);
+        expect(wrapper.text()).toContain("Joust Duffle Bag");
+        expect(window.location.assign).not.toHaveBeenCalled();
+    });
+
+    it("evicts sessionStorage obsidian-checkout and revalidates when another tab invalidates the session", async () => {
+        const UPDATED_SECTION = {
+            ...FILLED_SECTION,
+            isLoggedIn: true,
+            customerEmail: "ada@shop.test",
+            quote: {
+                items: [{ id: 2, name: "Wayfarer Messenger", qty: 1, rowTotal: "$45.00" }],
+                subtotal: "$45.00",
+                grandTotal: "$45.00",
+            },
+        };
+
+        sessionStorage.setItem(
+            "mage-cache-storage",
+            JSON.stringify({ "obsidian-checkout": FILLED_SECTION }),
+        );
+        __setSection("obsidian-checkout", FILLED_SECTION);
+
+        const wrapper = render();
+        await settle();
+        expect(useCheckout().ready).toBe(true);
+        expect(wrapper.text()).toContain("Joust Duffle Bag");
+
+        reload.impl = async (names?: unknown) => {
+            if (Array.isArray(names) && names.includes("obsidian-checkout")) {
+                __setSection("obsidian-checkout", UPDATED_SECTION);
+            }
+        };
+
+        window.dispatchEvent(
+            new StorageEvent("storage", {
+                key: "mage-cache-storage-session",
+                oldValue: "session-a",
+                newValue: "session-b",
+            }),
+        );
+        await settle();
+
+        const storedAfterEvent = JSON.parse(sessionStorage.getItem("mage-cache-storage") ?? "{}");
+        expect(storedAfterEvent["obsidian-checkout"]).toBeUndefined();
+        expect(reload.calls.filter((c) => Array.isArray(c[0]) && c[0].includes("obsidian-checkout"))).toHaveLength(2);
+        expect(wrapper.text()).toContain("Wayfarer Messenger");
     });
 });
 

@@ -12,6 +12,7 @@
  */
 import { ref, computed, watch } from 'vue';
 import { defineStore } from 'pinia';
+import { store } from 'mage-obsidian/runtime/store.ts';
 import { ensureSharedPinia } from 'MageObsidian_ModernFrontend::js/store';
 import { createCheckoutApi } from 'MageObsidian_Checkout::js/useCheckoutApi';
 import {
@@ -23,18 +24,26 @@ import {
     type TaxTotals,
 } from 'MageObsidian_Checkout::js/tax-display';
 import { useCustomerData } from 'MageObsidian_ModernFrontend::js/customer-data';
-import { bool, int, list, shape, text, type Decoded } from 'MageObsidian_ModernFrontend::js/payload';
+import { bool, int, list, num, shape, text, type Decoded } from 'MageObsidian_ModernFrontend::js/payload';
+import { emitAnalytics, type AnalyticsItem } from 'MageObsidian_Storefront::js/analytics-events';
 import {
+    customAttributesKey,
     defaultAddressRules,
     emptyAddress,
     missingFields,
     normalizeAddressRules,
+    normalizeCustomAttributes,
     postcodeRequired,
     toRestAddress,
     type AddressData,
     type AddressRules,
 } from 'MageObsidian_Storefront::js/address';
 import { formatCurrency } from 'MageObsidian_Storefront::js/currency';
+import {
+    applyTotalRowPolicy,
+    normalizeTotalRowPolicy,
+    type TotalRowPolicyConfig,
+} from 'MageObsidian_Storefront::js/total-rows';
 import { resetToken, tokenFor } from 'MageObsidian_Storefront::js/recaptcha';
 import events from 'MageObsidian_ModernFrontend::js/events';
 import { MutationPhase } from 'mage-obsidian/runtime/mutationEvent.ts';
@@ -89,8 +98,17 @@ export interface PaymentMethod {
     title: string;
 }
 
+export interface PaymentScript {
+    src: string;
+    required: boolean;
+    integrity?: string;
+    reason?: string;
+}
+
 export interface PaymentRendererDescriptor {
     component: string;
+    scripts?: PaymentScript[];
+    placeOrderHeaders?: string[];
 }
 
 export interface PaymentMethodState {
@@ -98,7 +116,34 @@ export interface PaymentMethodState {
     reason: string;
     data: Record<string, unknown>;
     takesOver: boolean;
+    headers?: Record<string, string>;
 }
+
+export interface PlaceOrderOptions {
+    redirect?: boolean;
+    allowTakeover?: boolean;
+}
+
+export interface QuoteMutationOptions {
+    refresh?: boolean;
+}
+
+export const FREE_METHOD = 'free';
+
+const RESERVED_HEADERS = new Set([
+    'authorization',
+    'proxy-authorization',
+    'cookie',
+    'host',
+    'origin',
+    'referer',
+    'content-type',
+    'content-length',
+    'accept',
+    'x-requested-with',
+    'x-recaptcha',
+]);
+const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 
 const emptyMethodState = (): PaymentMethodState => ({ ready: true, reason: '', data: {}, takesOver: false });
 
@@ -118,6 +163,7 @@ const addressFields = {
     telephone: text(''),
     fax: text(''),
     vatId: text(''),
+    customAttributes: normalizeCustomAttributes,
 };
 
 const savedAddress = shape({
@@ -147,6 +193,37 @@ export type Agreement = NonNullable<Decoded<typeof agreement>>;
 
 const captchaConfig = shape({ sitekey: text('') });
 
+const checkoutCartSection = shape({
+    subtotalAmount: num(null),
+    items: list(
+        shape({
+            item_id: text(''),
+            product_id: text(''),
+            product_sku: text(''),
+            product_price_value: num(null),
+        }),
+    ),
+});
+
+function roundCheckoutMoney(value: number): number {
+    return Math.round(value * 100) / 100;
+}
+
+function parseCheckoutMoney(raw: string): number {
+    if (raw === '') {
+        return 0;
+    }
+    const stripped = raw.replace(/<[^>]*>/g, '');
+    const currencyCfg = store()?.currency;
+    const decimal = currencyCfg?.decimalSymbol || '.';
+    const group = currencyCfg?.groupSymbol || ',';
+    const withoutGroup = group !== '' ? stripped.split(group).join('') : stripped;
+    const normalized = decimal !== '.' ? withoutGroup.replace(decimal, '.') : withoutGroup;
+    const match = normalized.match(/-?\d+(?:\.\d+)?/);
+    const parsed = match ? Number(match[0]) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export const AGREEMENT_MODE_MANUAL = 1;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -165,13 +242,45 @@ const asRecordMap = (value: unknown): Record<string, Record<string, unknown>> =>
     return map;
 };
 
+const asScripts = (value: unknown): PaymentScript[] => {
+    const scripts: PaymentScript[] = [];
+    for (const entry of Array.isArray(value) ? value : []) {
+        if (!isRecord(entry) || typeof entry.src !== 'string' || entry.src.trim() === '') {
+            continue;
+        }
+        const integrity = typeof entry.integrity === 'string' ? entry.integrity.trim() : '';
+        const reason = typeof entry.reason === 'string' ? entry.reason.trim() : '';
+        if (integrity === '' && reason === '') {
+            continue;
+        }
+        scripts.push({
+            src: entry.src.trim(),
+            required: entry.required === true,
+            ...(integrity !== '' ? { integrity } : { reason }),
+        });
+    }
+    return scripts;
+};
+
+const asHeaderNames = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : []).filter(
+        (name): name is string => typeof name === 'string' && HEADER_NAME.test(name),
+    );
+
 const asDescriptorMap = (value: unknown): Record<string, PaymentRendererDescriptor> => {
     const map: Record<string, PaymentRendererDescriptor> = {};
     for (const [code, entry] of Object.entries(asRecordMap(value))) {
         const component = typeof entry.component === 'string' ? entry.component.trim() : '';
-        if (component !== '') {
-            map[code] = { component };
+        if (component === '') {
+            continue;
         }
+        const scripts = asScripts(entry.scripts);
+        const placeOrderHeaders = asHeaderNames(entry.placeOrderHeaders);
+        map[code] = {
+            component,
+            ...(scripts.length > 0 ? { scripts } : {}),
+            ...(placeOrderHeaders.length > 0 ? { placeOrderHeaders } : {}),
+        };
     }
     return map;
 };
@@ -283,6 +392,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
     const subtotal = ref('');
     const grandTotal = ref('');
     const currencyFormat = ref('');
+    const currencyCode = ref('');
 
     const statesRequired = ref<string[]>([]);
     const addressRules = ref<AddressRules>(defaultAddressRules());
@@ -301,6 +411,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
     const methodState = ref<Record<string, PaymentMethodState>>({});
     const withdrawnMethods = ref<string[]>([]);
     const paymentData = ref<Record<string, Record<string, unknown>>>({});
+    const extensionConfig = ref<Record<string, Record<string, unknown>>>({});
     const loadingRates = ref(false);
     const ratesRequested = ref(false);
     const savingShipping = ref(false);
@@ -313,6 +424,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
     const quoteTotals = ref<QuoteTotals>({});
     const taxDisplay = ref<TaxDisplayConfig>({ ...DEFAULT_TAX_DISPLAY });
     const taxLabels = ref<TaxLabels>({});
+    const totalRowPolicy = ref<TotalRowPolicyConfig>(normalizeTotalRowPolicy(null));
     const couponCode = ref('');
     const appliedCoupon = ref('');
     const couponError = ref('');
@@ -342,7 +454,155 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
     const shippingTouched = ref(false);
     let ratedSignature = '';
     let syncTimer: ReturnType<typeof setTimeout> | undefined;
-    let syncChain: Promise<void> = Promise.resolve();
+    let quoteQueue: Promise<void> = Promise.resolve();
+    let beginCheckoutEmitted = false;
+    let lastEmittedPayment = '';
+
+    function displayCurrency(): string {
+        return currencyCode.value || store()?.currency.code || '';
+    }
+
+    function buildAnalyticsItems(): AnalyticsItem[] {
+        const cartDecoded = checkoutCartSection(useCustomerData().section('cart'));
+        const cartByItemId = new Map<string, { product_id: string; product_sku: string; product_price_value: number | null }>();
+        const cartBySku = new Map<string, { product_id: string; product_sku: string; product_price_value: number | null }>();
+        for (const entry of cartDecoded?.items ?? []) {
+            if (entry.item_id !== '') {
+                cartByItemId.set(entry.item_id, entry);
+            }
+            if (entry.product_sku !== '') {
+                cartBySku.set(entry.product_sku, entry);
+            }
+        }
+
+        return items.value.map((item, index) => {
+            const qty = Math.max(1, Number(item.qty) || 1);
+            const matched =
+                cartByItemId.get(String(item.id)) ??
+                (item.sku ? cartBySku.get(item.sku) : undefined);
+            const rawItem = item as CheckoutItem & { price?: string | number; priceValue?: number };
+            let price = 0;
+            if (typeof rawItem.priceValue === 'number' && Number.isFinite(rawItem.priceValue)) {
+                price = roundCheckoutMoney(rawItem.priceValue);
+            } else if (matched?.product_price_value !== null && matched?.product_price_value !== undefined) {
+                price = roundCheckoutMoney(matched.product_price_value);
+            } else if (typeof rawItem.price === 'number' && Number.isFinite(rawItem.price)) {
+                price = roundCheckoutMoney(rawItem.price);
+            } else if (typeof rawItem.price === 'string' && rawItem.price !== '') {
+                price = roundCheckoutMoney(parseCheckoutMoney(rawItem.price));
+            } else if (typeof item.rowTotal === 'string' && item.rowTotal !== '') {
+                price = roundCheckoutMoney(parseCheckoutMoney(item.rowTotal) / qty);
+            }
+
+            const variantParts = (item.options ?? [])
+                .map((opt) => String(opt.value ?? '').trim())
+                .filter((val) => val !== '');
+            const id = matched?.product_id || String(item.id);
+            const sku = item.sku || matched?.product_sku || id;
+
+            return {
+                id,
+                sku,
+                name: item.name ?? '',
+                price,
+                quantity: qty,
+                index,
+                ...(variantParts.length > 0 ? { variant: variantParts.join(' / ') } : {}),
+            };
+        });
+    }
+
+    function resolveCheckoutValue(analyticsItems: AnalyticsItem[]): number {
+        if (typeof quoteTotals.value.grand_total === 'number' && Number.isFinite(quoteTotals.value.grand_total)) {
+            return roundCheckoutMoney(quoteTotals.value.grand_total);
+        }
+        if (grandTotal.value !== '') {
+            const parsedGrand = parseCheckoutMoney(grandTotal.value);
+            if (parsedGrand > 0) {
+                return roundCheckoutMoney(parsedGrand);
+            }
+        }
+        if (subtotal.value !== '') {
+            const parsedSub = parseCheckoutMoney(subtotal.value);
+            if (parsedSub > 0) {
+                return roundCheckoutMoney(parsedSub);
+            }
+        }
+        return roundCheckoutMoney(
+            analyticsItems.reduce((sum, entry) => sum + entry.price * entry.quantity, 0),
+        );
+    }
+
+    function emitBeginCheckoutIfReady(): void {
+        if (beginCheckoutEmitted) {
+            return;
+        }
+        const currency = displayCurrency();
+        if (currency === '' || items.value.length === 0) {
+            return;
+        }
+        const analyticsItems = buildAnalyticsItems();
+        if (analyticsItems.length === 0) {
+            return;
+        }
+        beginCheckoutEmitted = true;
+        void emitAnalytics('analytics:begin_checkout', {
+            currency,
+            value: resolveCheckoutValue(analyticsItems),
+            ...(appliedCoupon.value !== '' ? { coupon: appliedCoupon.value } : {}),
+            items: analyticsItems,
+        });
+    }
+
+    async function emitShippingInfo(method: ShippingMethod): Promise<void> {
+        const currency = displayCurrency();
+        if (currency === '' || items.value.length === 0) {
+            return;
+        }
+        const analyticsItems = buildAnalyticsItems();
+        if (analyticsItems.length === 0) {
+            return;
+        }
+        const titles = [method.carrier_title, method.method_title].filter(
+            (part): part is string => typeof part === 'string' && part.trim() !== '',
+        );
+        const shippingTier =
+            titles.length > 0
+                ? titles.join(' - ')
+                : `${method.carrier_code}_${method.method_code}`;
+        if (shippingTier === '' || shippingTier === '_') {
+            return;
+        }
+        await emitAnalytics('analytics:add_shipping_info', {
+            currency,
+            value: resolveCheckoutValue(analyticsItems),
+            shippingTier,
+            ...(appliedCoupon.value !== '' ? { coupon: appliedCoupon.value } : {}),
+            items: analyticsItems,
+        });
+    }
+
+    async function emitPaymentInfo(code: string): Promise<void> {
+        if (code === '' || code === lastEmittedPayment) {
+            return;
+        }
+        const currency = displayCurrency();
+        if (currency === '' || items.value.length === 0) {
+            return;
+        }
+        const analyticsItems = buildAnalyticsItems();
+        if (analyticsItems.length === 0) {
+            return;
+        }
+        lastEmittedPayment = code;
+        await emitAnalytics('analytics:add_payment_info', {
+            currency,
+            value: resolveCheckoutValue(analyticsItems),
+            paymentType: code,
+            ...(appliedCoupon.value !== '' ? { coupon: appliedCoupon.value } : {}),
+            items: analyticsItems,
+        });
+    }
 
     /**
      * Seed the store-scoped half. Leaves the store unready on purpose: nothing
@@ -355,6 +615,9 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         publicSeeded = true;
         const cfg = config || {};
         layout.value = cfg.layoutMode === 'onepage' ? 'onepage' : 'stepped';
+        if (typeof cfg.currencyCode === 'string' && cfg.currencyCode.trim() !== '') {
+            currencyCode.value = cfg.currencyCode.trim();
+        }
         successUrl.value = cfg.successUrl || '';
         restBaseUrl = cfg.restBaseUrl || '';
         defaultCountry = cfg.defaultCountry || '';
@@ -365,6 +628,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         guestCheckout.value = cfg.guestCheckout !== false;
         guestCheckoutLogin.value = !!cfg.guestCheckoutLogin;
         taxDisplay.value = normalizeTaxDisplay(cfg.taxDisplay);
+        totalRowPolicy.value = normalizeTotalRowPolicy(cfg.totalRowPolicy);
         displayBillingOnPayment.value = cfg.displayBillingOnPayment !== false;
         if (typeof cfg.maxSummaryItems === 'number' && cfg.maxSummaryItems > 0) {
             maxSummaryItems.value = cfg.maxSummaryItems;
@@ -391,11 +655,22 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
     function applyPrivate(data: Record<string, any>): void {
         const d = data || {};
         const quote = d.quote || {};
+        extensionConfig.value = asRecordMap(d.extensions);
         items.value = Array.isArray(quote.items) ? quote.items : [];
         subtotal.value = quote.subtotal || '';
         grandTotal.value = quote.grandTotal || '';
+        const contextCurrency =
+            typeof d.context?.currencyCode === 'string'
+                ? d.context.currencyCode.trim()
+                : typeof d.currencyCode === 'string'
+                  ? d.currencyCode.trim()
+                  : '';
+        if (contextCurrency !== '') {
+            currencyCode.value = contextCurrency;
+        }
 
         if (ready.value) {
+            emitBeginCheckoutIfReady();
             return;
         }
 
@@ -416,6 +691,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             }
         }
         ready.value = true;
+        emitBeginCheckoutIfReady();
         if (email.value !== '') {
             enterStep(CheckoutStep.Shipping);
         }
@@ -493,6 +769,9 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             telephone: saved.telephone || '',
             fax: saved.fax || '',
             vatId: saved.vatId || '',
+            ...(Object.keys(saved.customAttributes ?? {}).length > 0
+                ? { customAttributes: { ...saved.customAttributes } }
+                : {}),
         };
     }
 
@@ -512,6 +791,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         selectedPayment.value = '';
         methodState.value = {};
         shippingSaved.value = false;
+        lastEmittedPayment = '';
     }
 
     function clearRates(): void {
@@ -522,6 +802,29 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         ratedSignature = '';
         error.value = '';
         clearPayment();
+    }
+
+    const settled = (): void => undefined;
+
+    function runQuoteMutation<T>(task: () => Promise<T>, options: QuoteMutationOptions = {}): Promise<T> {
+        const run = quoteQueue.then(async () => {
+            const result = await task();
+            if (options.refresh === true) {
+                await refreshQuoteNow();
+            }
+            return result;
+        });
+        quoteQueue = run.then(settled, settled);
+
+        return run;
+    }
+
+    async function waitForQuoteMutations(): Promise<void> {
+        let tail: Promise<void>;
+        do {
+            tail = quoteQueue;
+            await tail;
+        } while (tail !== quoteQueue);
     }
 
     async function shippingSyncPass(withEstimate: boolean): Promise<void> {
@@ -544,11 +847,11 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         if (!shippingUnsaved.value) {
             return;
         }
-        await saveShipping();
+        await saveShippingNow();
     }
 
     function runShippingSync(withEstimate: boolean): Promise<void> {
-        const pass = async (): Promise<void> => {
+        return runQuoteMutation(async (): Promise<void> => {
             try {
                 await shippingSyncPass(withEstimate);
             } finally {
@@ -556,10 +859,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
                     shippingSyncPending.value = false;
                 }
             }
-        };
-        syncChain = syncChain.then(pass, pass);
-
-        return syncChain;
+        });
     }
 
     function scheduleShippingSync(): void {
@@ -597,6 +897,9 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         const from = step.value;
         enterStep(key as CheckoutStep);
         void events.dispatch(CHECKOUT_STEP_CHANGE_EVENT, { from, to: step.value });
+        if (step.value === CheckoutStep.Review && selectedPayment.value !== '') {
+            void emitPaymentInfo(selectedPayment.value);
+        }
     }
 
     /** Record the guest email and advance to the shipping step. */
@@ -697,7 +1000,11 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
      * the payment step) and advances. The guest billing address mirrors shipping
      * until the payment step lets the shopper change it.
      */
-    async function saveShipping(): Promise<boolean> {
+    function saveShipping(): Promise<boolean> {
+        return runQuoteMutation(saveShippingNow);
+    }
+
+    async function saveShippingNow(): Promise<boolean> {
         if (!api || !selectedMethod.value) {
             return false;
         }
@@ -740,6 +1047,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             persistedSignature.value = signature;
             shippingSaved.value = true;
             shippingTouched.value = true;
+            await emitShippingInfo(selectedMethod.value);
             goToStep(CheckoutStep.Payment);
             return true;
         } catch (e) {
@@ -791,21 +1099,27 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             return;
         }
         selectedPayment.value = code;
+        if (layout.value === CheckoutLayout.OnePage && shippingSaved.value && code !== '') {
+            void emitPaymentInfo(code);
+        }
     }
 
-    async function syncSelectedPaymentMethod(code: string): Promise<void> {
+    function syncSelectedPaymentMethod(code: string): Promise<void> {
         if (!api || code === '' || step.value !== CheckoutStep.Payment) {
-            return;
+            return Promise.resolve();
         }
-        const payload = paymentPayload(code, stateFor(code).data);
-        try {
-            await api.setSelectedPaymentMethod(payload);
-            await refreshTotals();
-        } catch {
-            // A method the cart cannot carry yet (an incomplete address, a
-            // renderer still gathering its data) leaves the summary as it was;
-            // place order reports the real reason.
-        }
+        return runQuoteMutation(async (): Promise<void> => {
+            const payload = paymentPayload(code, stateFor(code).data);
+            try {
+                await api.setSelectedPaymentMethod(payload);
+                await refreshTotalsNow();
+                await emitPaymentInfo(code);
+            } catch {
+                // A method the cart cannot carry yet (an incomplete address, a
+                // renderer still gathering its data) leaves the summary as it was;
+                // place order reports the real reason.
+            }
+        });
     }
 
     function toggleAgreement(agreementId: number | string): void {
@@ -821,13 +1135,14 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         if (!api || code.trim() === '') {
             return false;
         }
-        return (
-            (await runFlow(
-                CheckoutOperation.ApplyCoupon,
-                { code: code.trim() },
-                () => doApplyCoupon(code),
-                (ok) => !ok,
-            )) ?? false
+        return runQuoteMutation(
+            async () =>
+                (await runFlow(
+                    CheckoutOperation.ApplyCoupon,
+                    { code: code.trim() },
+                    () => doApplyCoupon(code),
+                    (ok) => !ok,
+                )) ?? false,
         );
     }
 
@@ -837,7 +1152,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             await api.applyCoupon(code.trim(), (await tokenFor(COUPON_RECAPTCHA_FORM)) ?? '');
             appliedCoupon.value = code.trim();
             couponCode.value = '';
-            await refreshTotals();
+            await refreshQuoteNow();
             return true;
         } catch (e) {
             couponError.value = e instanceof Error ? e.message : String(e);
@@ -851,8 +1166,8 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         if (!api) {
             return false;
         }
-        return (
-            (await runFlow(CheckoutOperation.RemoveCoupon, {}, doRemoveCoupon, (ok) => !ok)) ?? false
+        return runQuoteMutation(
+            async () => (await runFlow(CheckoutOperation.RemoveCoupon, {}, doRemoveCoupon, (ok) => !ok)) ?? false,
         );
     }
 
@@ -861,7 +1176,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         try {
             await api.removeCoupon();
             appliedCoupon.value = '';
-            await refreshTotals();
+            await refreshQuoteNow();
             return true;
         } catch (e) {
             couponError.value = e instanceof Error ? e.message : String(e);
@@ -869,7 +1184,15 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         }
     }
 
-    async function refreshTotals(): Promise<void> {
+    function refreshTotals(): Promise<void> {
+        return runQuoteMutation(refreshTotalsNow);
+    }
+
+    function refreshQuote(): Promise<void> {
+        return runQuoteMutation(refreshQuoteNow);
+    }
+
+    async function refreshTotalsNow(): Promise<void> {
         if (!api) {
             return;
         }
@@ -880,11 +1203,49 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         }
     }
 
-    async function placeOrder(): Promise<number | null> {
-        if (!api || selectedPayment.value === '' || !allRequiredAccepted.value) {
+    async function refreshQuoteNow(): Promise<void> {
+        if (!api) {
+            return;
+        }
+        let information: ShippingInformationResult | null = null;
+        try {
+            information = (await api.getPaymentInformation()) as ShippingInformationResult | null;
+        } catch {
+            information = null;
+        }
+        if (information !== null && shippingSaved.value && Array.isArray(information.payment_methods)) {
+            paymentMethods.value = information.payment_methods;
+        }
+        if (information?.totals) {
+            captureTotals(information.totals);
+        } else {
+            await refreshTotalsNow();
+        }
+        selectFreeWhenNothingToPay();
+    }
+
+    function selectFreeWhenNothingToPay(): void {
+        const total = quoteTotals.value.grand_total;
+        if (typeof total !== 'number' || total > 0 || selectedPayment.value === FREE_METHOD) {
+            return;
+        }
+        if (offeredMethods.value.some((method) => method.code === FREE_METHOD)) {
+            selectedPayment.value = FREE_METHOD;
+        }
+    }
+
+    async function placeOrder(options: PlaceOrderOptions = {}): Promise<number | null> {
+        const redirect = options?.redirect !== false;
+        const allowTakeover = options?.allowTakeover === true;
+        if (!api) {
             return null;
         }
-        if (!placeOrderAvailable.value || !selectedMethodReady.value) {
+        await waitForQuoteMutations();
+        if (selectedPayment.value === '' || !allRequiredAccepted.value) {
+            return null;
+        }
+        const available = allowTakeover ? selectedPayment.value !== '' : placeOrderAvailable.value;
+        if (!available || !selectedMethodReady.value) {
             orderError.value = selectedMethodBlocker.value;
             return null;
         }
@@ -896,41 +1257,96 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             orderError.value = error.value;
             return null;
         }
+        await waitForQuoteMutations();
         return (
             (await runFlow(
                 CheckoutOperation.PlaceOrder,
                 { payment: selectedPayment.value },
-                doPlaceOrder,
+                () => doPlaceOrder(redirect),
                 (orderId) => orderId === null,
             )) ?? null
         );
     }
 
-    async function doPlaceOrder(): Promise<number | null> {
+    function buildPaymentInformation(): Record<string, unknown> {
+        const source = sameAsShipping.value ? shippingAddress.value : billingAddress.value;
+        const billing = toRestAddress(source, isLoggedIn.value ? {} : { email: email.value });
+        if (!sameAsShipping.value && selectedBillingAddressId.value !== null) {
+            billing.customer_address_id = selectedBillingAddressId.value;
+        }
+        const paymentMethod = paymentPayload(selectedPayment.value, stateFor(selectedPayment.value).data);
+        if (agreementsEnabled.value && acceptedAgreements.value.length > 0) {
+            paymentMethod.extension_attributes = {
+                agreement_ids: acceptedAgreements.value.map((id) => String(id)),
+            };
+        }
+        const payload: Record<string, unknown> = {
+            paymentMethod,
+            billingAddress: billing,
+        };
+        if (!isLoggedIn.value) {
+            payload.email = email.value;
+        }
+        return payload;
+    }
+
+    function placeOrderHeaders(code: string): Record<string, string> {
+        const declared = rendererFor(code)?.placeOrderHeaders ?? [];
+        const allowed = new Set(declared.map((name) => name.toLowerCase()));
+        const headers: Record<string, string> = {};
+        for (const [name, value] of Object.entries(stateFor(code).headers ?? {})) {
+            const key = name.toLowerCase();
+            if (
+                HEADER_NAME.test(name) &&
+                allowed.has(key) &&
+                !RESERVED_HEADERS.has(key) &&
+                typeof value === 'string' &&
+                !/[\r\n]/.test(value)
+            ) {
+                headers[name] = value;
+            }
+        }
+        return headers;
+    }
+
+    async function savePaymentInformation(): Promise<boolean> {
+        if (!api || selectedPayment.value === '') {
+            return false;
+        }
+        await waitForQuoteMutations();
+        if (billingIncomplete.value) {
+            orderError.value = 'The billing address is missing required details.';
+            return false;
+        }
+        if (!(await flushShippingSync())) {
+            orderError.value = error.value;
+            return false;
+        }
+        return runQuoteMutation(async (): Promise<boolean> => {
+            orderError.value = '';
+            try {
+                await api.setPaymentInformation(buildPaymentInformation(), placeOrderHeaders(selectedPayment.value));
+                return true;
+            } catch (e) {
+                orderError.value = e instanceof Error ? e.message : String(e);
+                return false;
+            }
+        });
+    }
+
+    async function doPlaceOrder(redirect: boolean): Promise<number | null> {
         placingOrder.value = true;
         orderError.value = '';
         try {
-            const source = sameAsShipping.value ? shippingAddress.value : billingAddress.value;
-            const billing = toRestAddress(source, isLoggedIn.value ? {} : { email: email.value });
-            if (!sameAsShipping.value && selectedBillingAddressId.value !== null) {
-                billing.customer_address_id = selectedBillingAddressId.value;
-            }
-            const paymentMethod = paymentPayload(selectedPayment.value, stateFor(selectedPayment.value).data);
-            if (agreementsEnabled.value && acceptedAgreements.value.length > 0) {
-                paymentMethod.extension_attributes = {
-                    agreement_ids: acceptedAgreements.value.map((id) => String(id)),
-                };
-            }
-            const payload: Record<string, unknown> = {
-                paymentMethod,
-                billingAddress: billing,
-            };
-            if (!isLoggedIn.value) {
-                payload.email = email.value;
-            }
+            const payload = buildPaymentInformation();
+            await emitPaymentInfo(selectedPayment.value);
             // The platform validates the place-order challenge on the REST
             // call itself; an empty token means the store configured none.
-            const orderId = (await api.placeOrder(payload, (await tokenFor(RECAPTCHA_FORM)) ?? '')) as number;
+            const orderId = (await api.placeOrder(
+                payload,
+                (await tokenFor(RECAPTCHA_FORM)) ?? '',
+                placeOrderHeaders(selectedPayment.value),
+            )) as number;
             // REST place-order does not bump the section version cookie, so the
             // cart badge would stay stale; force a refresh before leaving.
             try {
@@ -938,7 +1354,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             } catch {
                 // Non-fatal: the cart page would still reconcile on next load.
             }
-            if (successUrl.value !== '') {
+            if (redirect && successUrl.value !== '') {
                 window.location.assign(successUrl.value);
             }
             return orderId;
@@ -982,6 +1398,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
             (address.suffix ?? '').trim(),
             (address.fax ?? '').trim(),
             (address.vatId ?? '').trim(),
+            customAttributesKey(address),
         ]);
     }
 
@@ -1052,10 +1469,18 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
     const selectedMethodBlocker = computed(() =>
         selectedMethodReady.value ? '' : selectedMethodState.value.reason,
     );
+    const selectedMethodTakesOver = computed(
+        () => selectedPayment.value !== '' && selectedMethodState.value.takesOver === true,
+    );
     const placeOrderAvailable = computed(
         () => selectedPayment.value !== '' && !selectedMethodState.value.takesOver,
     );
-    const totalRows = computed(() => buildTotalRows(quoteTotals.value, taxDisplay.value, taxLabels.value));
+    const totalRows = computed(() =>
+        applyTotalRowPolicy(
+            buildTotalRows(quoteTotals.value, taxDisplay.value, taxLabels.value),
+            totalRowPolicy.value,
+        ),
+    );
     const visibleItems = computed(() => items.value.slice(0, maxSummaryItems.value));
     const hiddenItemCount = computed(() => Math.max(0, items.value.length - maxSummaryItems.value));
 
@@ -1155,6 +1580,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         withdrawShippingRenderer,
         paymentConfig,
         paymentData,
+        extensionConfig,
         methodState,
         rendererFor,
         configFor,
@@ -1165,6 +1591,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         selectedMethodReady,
         selectedMethodBlocker,
         placeOrderAvailable,
+        selectedMethodTakesOver,
         loadingRates,
         ratesRequested,
         savingShipping,
@@ -1177,6 +1604,7 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         totalRows,
         taxDisplay,
         taxLabels,
+        totalRowPolicy,
         couponCode,
         appliedCoupon,
         couponError,
@@ -1214,6 +1642,10 @@ export const useCheckout = defineStore('mageObsidianCheckout', () => {
         applyCoupon,
         removeCoupon,
         refreshTotals,
+        refreshQuote,
+        runQuoteMutation,
+        waitForQuoteMutations,
+        savePaymentInformation,
         placeOrder,
     };
 });

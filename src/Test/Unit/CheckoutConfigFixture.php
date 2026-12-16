@@ -16,6 +16,7 @@ use Magento\Customer\Api\Data\CustomerInterface;
 use Magento\Customer\Api\Data\RegionInterface;
 use Magento\Customer\Model\Session as CustomerSession;
 use Magento\Directory\Model\Currency;
+use Magento\Framework\Api\AttributeInterface;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\DataObject;
 use Magento\Framework\Pricing\PriceCurrencyInterface;
@@ -34,6 +35,8 @@ use MageObsidian\Checkout\ViewModel\CheckoutConfig;
 use MageObsidian\Checkout\ViewModel\TaxDisplay;
 use MageObsidian\Customer\ViewModel\FormAttributes;
 use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
+use MageObsidian\Storefront\Model\MoneyFormatter;
+use MageObsidian\Storefront\Model\Totals\TotalRowPolicy;
 use MageObsidian\Storefront\ViewModel\ReCaptcha;
 
 /**
@@ -57,7 +60,9 @@ trait CheckoutConfigFixture
         array $quoteShipping = [],
         array $reCaptchaConfig = [],
         array $paymentConfig = [],
-        array $addressFields = []
+        array $addressFields = [],
+        array $extensions = [],
+        ?TotalRowPolicy $totalRowPolicy = null
     ): CheckoutConfig {
         $quote = $this->getMockBuilder(Quote::class)
             ->disableOriginalConstructor()
@@ -100,10 +105,11 @@ trait CheckoutConfigFixture
         $currency = $this->createMock(Currency::class);
         $currency->method('getOutputFormat')->willReturn('$%s');
         $priceCurrency = $this->createMock(PriceCurrencyInterface::class);
-        $priceCurrency->method('format')->willReturnCallback(
+        $priceCurrency->method('getCurrency')->willReturn($currency);
+        $moneyFormatter = $this->createMock(MoneyFormatter::class);
+        $moneyFormatter->method('format')->willReturnCallback(
             static fn ($amount): string => '$' . number_format((float)$amount, 2)
         );
-        $priceCurrency->method('getCurrency')->willReturn($currency);
 
         $quoteIdToMaskedQuoteId = $this->createMock(QuoteIdToMaskedQuoteIdInterface::class);
         $quoteIdToMaskedQuoteId->method('execute')->willReturn($maskedId);
@@ -161,6 +167,7 @@ trait CheckoutConfigFixture
             $customerSession,
             $storeManager,
             $priceCurrency,
+            $moneyFormatter,
             $quoteIdToMaskedQuoteId,
             $this->createMock(QuoteIdMaskFactory::class),
             $this->createMock(QuoteIdMaskResource::class),
@@ -173,7 +180,9 @@ trait CheckoutConfigFixture
             $gate,
             $reCaptcha,
             $formAttributes,
-            $taxDisplay
+            $taxDisplay,
+            $extensions,
+            $totalRowPolicy
         );
     }
 
@@ -198,6 +207,7 @@ trait CheckoutConfigFixture
         $address->method('getSuffix')->willReturn($row['suffix'] ?? '');
         $address->method('getFax')->willReturn($row['fax'] ?? '');
         $address->method('getVatId')->willReturn($row['vatId'] ?? '');
+        $address->method('getCustomAttributes')->willReturn($this->attributeMocks($row['customAttributes'] ?? []));
         $address->method('getShippingMethod')->willReturn($row['method'] ?? '');
         $address->method('getEmail')->willReturn($row['addressEmail'] ?? '');
 
@@ -229,7 +239,21 @@ trait CheckoutConfigFixture
         $address->method('getSuffix')->willReturn($row['suffix'] ?? '');
         $address->method('getFax')->willReturn($row['fax'] ?? '');
         $address->method('getVatId')->willReturn($row['vatId'] ?? '');
+        $address->method('getCustomAttributes')->willReturn($this->attributeMocks($row['customAttributes'] ?? []));
 
         return $address;
+    }
+
+    private function attributeMocks(array $attributes): array
+    {
+        $mocks = [];
+        foreach ($attributes as $code => $value) {
+            $attribute = $this->createMock(AttributeInterface::class);
+            $attribute->method('getAttributeCode')->willReturn((string)$code);
+            $attribute->method('getValue')->willReturn($value);
+            $mocks[] = $attribute;
+        }
+
+        return $mocks;
     }
 }

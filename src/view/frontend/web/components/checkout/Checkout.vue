@@ -5,17 +5,24 @@
  SPDX-License-Identifier: MIT
 -->
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watchEffect } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useCheckout, CheckoutStep, type CheckoutItem } from "MageObsidian_Checkout::js/useCheckout";
 import { basisLabel, type TotalRow } from "MageObsidian_Checkout::js/tax-display";
 import { useCustomerData } from "MageObsidian_ModernFrontend::js/customer-data";
 import StepRail from "MageObsidian_Checkout::checkout/StepRail";
 import Icon from "MageObsidian_ModernFrontend::elements/Icon";
-import type { RegionData } from "MageObsidian_Storefront::js/address";
+import { addressFieldLabel, type RegionData } from "MageObsidian_Storefront::js/address";
 
 const PRIVATE_SECTION = "obsidian-checkout";
 const BYPASS_PARAM = "obsidian_shell";
 const PRIVATE_TIMEOUT_MS = 8000;
+const SECTION_STORAGE_KEY = "mage-cache-storage";
+const CROSS_TAB_STORAGE_KEYS = new Set([
+    SECTION_STORAGE_KEY,
+    `${SECTION_STORAGE_KEY}-section-version`,
+    `${SECTION_STORAGE_KEY}-session`,
+    `${SECTION_STORAGE_KEY}-website`,
+]);
 
 // Root of the Vue one-page checkout, replacing Magento's Knockout flow. It mounts
 // eager (it IS the page) and is seeded from the server-primed CheckoutConfig +
@@ -99,11 +106,70 @@ function belongsToThisPage(section): boolean {
     return stamp.storeCode === props.config.storeCode && stamp.currencyCode === props.config.currencyCode;
 }
 
+function evictTabPrivateSection(): void {
+    try {
+        if (typeof sessionStorage === "undefined") {
+            return;
+        }
+        const raw = sessionStorage.getItem(SECTION_STORAGE_KEY);
+        if (!raw) {
+            return;
+        }
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            sessionStorage.removeItem(SECTION_STORAGE_KEY);
+            return;
+        }
+        const map = parsed as Record<string, unknown>;
+        delete map[PRIVATE_SECTION];
+        if (Object.keys(map).length === 0) {
+            sessionStorage.removeItem(SECTION_STORAGE_KEY);
+        } else {
+            sessionStorage.setItem(SECTION_STORAGE_KEY, JSON.stringify(map));
+        }
+    } catch {
+        return;
+    }
+}
+
+let preReloadStaleSection: Record<string, unknown> | null =
+    !quoteWasInlined && customerData.isStale() ? customerData.section(PRIVATE_SECTION) : null;
+let reloadInFlight = false;
 const privateIsFresh = ref(quoteWasInlined);
+
+function requestPrivateReload(): void {
+    if (reloadInFlight) {
+        return;
+    }
+    reloadInFlight = true;
+    privateIsFresh.value = false;
+    void customerData.reload([PRIVATE_SECTION]).then(
+        () => {
+            reloadInFlight = false;
+            privateIsFresh.value = true;
+        },
+        () => {
+            reloadInFlight = false;
+        },
+    );
+}
+
 if (!quoteWasInlined) {
-    void customerData.reload([PRIVATE_SECTION]).then(() => {
-        privateIsFresh.value = true;
-    });
+    requestPrivateReload();
+}
+
+function handleCrossTabStorage(event: StorageEvent): void {
+    if (event.key !== null && !CROSS_TAB_STORAGE_KEYS.has(event.key)) {
+        return;
+    }
+    evictTabPrivateSection();
+    revalidated = false;
+    preReloadStaleSection = customerData.section(PRIVATE_SECTION);
+    requestPrivateReload();
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("storage", handleCrossTabStorage);
 }
 
 watchEffect(() => {
@@ -111,10 +177,10 @@ watchEffect(() => {
     if (!section || !privateIsFresh.value) {
         return;
     }
-    // A cart mutation reloads `cart` alone, leaving this section holding the
-    // pre-mutation quote. Acting on it sends a shopper who just added an item
-    // back to the bag page. The store's hydrate is already refetching.
-    if (customerData.isStale()) {
+    if (preReloadStaleSection !== null && section !== preReloadStaleSection) {
+        preReloadStaleSection = null;
+    }
+    if (customerData.isStale() && preReloadStaleSection !== null) {
         return;
     }
     if (!belongsToThisPage(section) && !revalidated) {
@@ -164,6 +230,9 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+    if (typeof window !== "undefined") {
+        window.removeEventListener("storage", handleCrossTabStorage);
+    }
     if (fallbackTimer !== null) {
         clearTimeout(fallbackTimer);
     }
@@ -188,7 +257,7 @@ const lineTotals = (item: CheckoutItem): Array<[string, string]> =>
     Object.entries(item.rowTotals ?? { [checkout.taxDisplay.price === "incl" ? "incl" : "excl"]: item.rowTotal ?? "" });
 
 const totalRowClass = (row: TotalRow): string => {
-    if (row.code === "grand_total") {
+    if (row.emphasised === true || row.code === "grand_total") {
         return "border-t border-ash-200 pt-2 text-base text-ink";
     }
     return row.detail ? "pl-4 text-xs text-ash-500" : "text-ink-soft";
@@ -199,7 +268,7 @@ const steps = computed(() => {
         { key: CheckoutStep.Identification, label: t("stepIdentification", "Identification") },
         { key: CheckoutStep.Shipping, label: t("stepShipping", "Shipping") },
         { key: CheckoutStep.Payment, label: t("stepPayment", "Payment") },
-        { key: CheckoutStep.Review, label: t("stepReview", "Order review") },
+        { key: CheckoutStep.Review, label: t("stepReview", "Order Review") },
     ];
     const current = checkout.stepIndex;
     const furthest = checkout.furthestStepIndex;
@@ -219,6 +288,68 @@ const steps = computed(() => {
 const currentStepLabel = computed(
     () => steps.value.find((s) => s.key === checkout.step)?.label ?? "",
 );
+
+const pageRoot = ref<HTMLElement | null>(null);
+const stepHeading = ref<HTMLElement | null>(null);
+const errorSummary = ref<HTMLElement | null>(null);
+const announcement = ref("");
+
+watch(
+    () => checkout.step,
+    () => {
+        if (isOnePage.value) {
+            return;
+        }
+        void nextTick(() => {
+            stepHeading.value?.focus({ preventScroll: false });
+            const current = steps.value.find((s) => s.active);
+            if (current) {
+                announcement.value = t("stepAnnouncement", "Step {current} of {total}: {label}")
+                    .replace("{current}", String(current.index + 1))
+                    .replace("{total}", String(steps.value.length))
+                    .replace("{label}", current.label);
+            }
+        });
+    },
+);
+
+const errorMessages = computed(() =>
+    Array.from(new Set([checkout.error, checkout.orderError].filter((m) => m !== ""))),
+);
+
+const errorFields = computed(() => {
+    if (errorMessages.value.length === 0) {
+        return [];
+    }
+    const fields = checkout.missingAddressFields.map((key) => ({
+        key,
+        label: addressFieldLabel(key, props.addressLabels),
+    }));
+    if (!checkout.emailReady) {
+        fields.unshift({ key: "email", label: props.identificationLabels?.email ?? "Email address" });
+    }
+
+    return fields;
+});
+
+function focusField(key: string): void {
+    const suffix = key === "street0" ? "street" : key;
+    const control =
+        key === "email"
+            ? document.getElementById("checkout-email")
+            : pageRoot.value?.querySelector<HTMLElement>(`[id$="-${suffix}"]`);
+    control?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    control?.focus();
+}
+
+watch(
+    () => errorMessages.value.length > 0,
+    (present) => {
+        if (present) {
+            void nextTick(() => errorSummary.value?.focus());
+        }
+    },
+);
 const isEmpty = computed(() => checkout.ready && checkout.itemCount === 0);
 const summaryOpen = ref(false);
 const summaryDocked = computed(() => checkout.ready && !isEmpty.value);
@@ -229,7 +360,40 @@ const grandTotalLabel = computed(() => {
 </script>
 
 <template>
-    <div class="checkout-page shell pb-10 pt-6 md:pt-10">
+    <div ref="pageRoot" class="checkout-page shell pb-10 pt-6 md:pt-10">
+        <div
+            v-if="!isOnePage"
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            data-checkout-step-announcer
+        >{{ announcement }}</div>
+
+        <div
+            v-if="errorMessages.length > 0"
+            ref="errorSummary"
+            role="alert"
+            tabindex="-1"
+            data-checkout-error-summary
+            aria-labelledby="checkout-error-summary-heading"
+            class="form-banner mb-6"
+        >
+            <p id="checkout-error-summary-heading">{{ t("errorSummary", "Please review the following:") }}</p>
+            <ul class="mt-2 flex flex-col gap-1">
+                <li v-for="message in errorMessages" :key="message">{{ message }}</li>
+                <li v-for="field in errorFields" :key="field.key">
+                    <button
+                        type="button"
+                        class="underline underline-offset-4"
+                        :data-error-field="field.key"
+                        @click="focusField(field.key)"
+                    >
+                        {{ field.label }}
+                    </button>
+                </li>
+            </ul>
+        </div>
+
         <StepRail
             v-if="!isOnePage"
             class="mb-10"
@@ -257,7 +421,7 @@ const grandTotalLabel = computed(() => {
                 aria-labelledby="checkout-step-heading"
                 class="rounded-edge border border-ash-200 bg-alabaster-raised p-6 md:p-8"
             >
-                <h2 id="checkout-step-heading" class="mb-6 font-display text-2xl text-ink">
+                <h2 id="checkout-step-heading" ref="stepHeading" tabindex="-1" class="mb-6 font-display text-2xl text-ink focus:outline-none">
                     {{ currentStepLabel }}
                 </h2>
 
@@ -295,7 +459,7 @@ const grandTotalLabel = computed(() => {
             >
                 <div id="checkout-summary-panel" class="checkout-summary__panel flex flex-col gap-6 p-6">
                     <h2 id="checkout-summary-heading" class="font-mono text-xs uppercase tracking-label text-ink-soft">
-                        {{ t('summary', 'Order summary') }}
+                        {{ t('summary', 'Order Summary') }}
                     </h2>
 
                     <p v-if="isEmpty" class="text-ink-soft">{{ t('empty', 'Your bag is empty.') }}</p>

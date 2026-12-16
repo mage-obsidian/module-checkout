@@ -84,8 +84,9 @@ class MethodConfig
             if ($key === '' || $key === self::CC_FORM || $key === self::INSTRUCTIONS || !is_array($value)) {
                 continue;
             }
-            if ($this->methodFor($key, $active) !== null) {
-                $config[$key] = $this->plainTextFields($value);
+            $method = $this->methodFor($key, $active);
+            if ($method !== null) {
+                $config[isset($this->keyAliases[$key]) ? $method : $key] = $this->plainTextFields($value);
             }
         }
 
@@ -134,8 +135,8 @@ class MethodConfig
 
         if ($converted) {
             $value['labels'] = [
-                'payableTo' => (string)__('Make check payable to'),
-                'mailingAddress' => (string)__('Send check to'),
+                'payableTo' => (string)__('Make Check payable to'),
+                'mailingAddress' => (string)__('Send Check to'),
             ];
         }
 

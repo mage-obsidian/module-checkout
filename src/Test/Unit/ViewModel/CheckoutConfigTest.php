@@ -10,8 +10,10 @@ declare(strict_types=1);
 namespace MageObsidian\Checkout\Test\Unit\ViewModel;
 
 use Magento\Quote\Model\QuoteIdToMaskedQuoteIdInterface;
+use MageObsidian\Checkout\Api\CheckoutExtensionConfigInterface;
 use MageObsidian\Checkout\Test\Unit\CheckoutConfigFixture;
 use MageObsidian\Checkout\ViewModel\CheckoutConfig;
+use MageObsidian\Storefront\Model\Totals\TotalRowPolicy;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -197,7 +199,7 @@ class CheckoutConfigTest extends TestCase
         sort($whole);
         sort($halves);
         $this->assertSame($halves, $whole);
-        $this->assertCount(25, $whole);
+        $this->assertCount(27, $whole);
     }
 
     public function testPrivateDataCarriesTheShippingChoiceHeldOnTheQuote(): void
@@ -380,6 +382,103 @@ class CheckoutConfigTest extends TestCase
         $this->assertSame('US7', $address['vatId']);
     }
 
+    public function testTheAddressBookCarriesTheCustomAttributesOfEachAddress(): void
+    {
+        $private = $this->viewModel(
+            isLoggedIn: true,
+            maskedId: '',
+            addresses: [
+                self::ADDRESS_BOOK[0] + ['customAttributes' => ['barrio' => 'Centro', 'tipo_documento' => 'RUT']],
+                self::ADDRESS_BOOK[1],
+            ],
+            defaultShippingId: '20'
+        )->getPrivateData();
+
+        $this->assertSame(['barrio' => 'Centro', 'tipo_documento' => 'RUT'], $private['addresses'][0]['customAttributes']);
+        $this->assertSame([], $private['addresses'][1]['customAttributes']);
+    }
+
+    public function testTheQuoteShippingAddressCarriesItsCustomAttributes(): void
+    {
+        $private = $this->viewModel(
+            isLoggedIn: false,
+            maskedId: 'guestmask123',
+            quoteShipping: self::QUOTE_SHIPPING + ['customAttributes' => ['barrio' => 'Centro']]
+        )->getPrivateData();
+
+        $this->assertSame(['barrio' => 'Centro'], $private['shipping']['address']['customAttributes']);
+    }
+
+    public function testACustomAttributeThatIsNotAScalarIsLeftOut(): void
+    {
+        $private = $this->viewModel(
+            isLoggedIn: false,
+            maskedId: 'guestmask123',
+            quoteShipping: self::QUOTE_SHIPPING + ['customAttributes' => ['barrio' => 'Centro', 'blob' => ['a']]]
+        )->getPrivateData();
+
+        $this->assertSame(['barrio' => 'Centro'], $private['shipping']['address']['customAttributes']);
+    }
+
+    public function testPrivateDataCarriesWhatEachExtensionKeepsPrivateBySlot(): void
+    {
+        $private = $this->viewModel(
+            isLoggedIn: false,
+            maskedId: 'guestmask123',
+            extensions: ['checkout.slot.review' => $this->extensionConfig(['token' => 'abc'])]
+        )->getPrivateData();
+
+        $this->assertSame(['checkout.slot.review' => ['token' => 'abc']], $private['extensions']);
+    }
+
+    public function testExtensionConfigNeverReachesTheCacheableShell(): void
+    {
+        $viewModel = $this->viewModel(
+            isLoggedIn: false,
+            maskedId: 'guestmask123',
+            shellCacheable: true,
+            extensions: ['checkout.slot.review' => $this->extensionConfig(['token' => 'abc'])]
+        );
+
+        $this->assertArrayNotHasKey('extensions', $viewModel->getPublicConfig());
+        $this->assertStringNotContainsString('abc', (string)json_encode($viewModel->getInlineConfig()));
+    }
+
+    public function testAnExtensionThatFailsOrIsNotOneIsLeftOut(): void
+    {
+        $failing = $this->createStub(CheckoutExtensionConfigInterface::class);
+        $failing->method('getConfig')->willThrowException(new \RuntimeException('boom'));
+
+        $private = $this->viewModel(
+            isLoggedIn: false,
+            maskedId: 'guestmask123',
+            extensions: [
+                'broken' => $failing,
+                'not.an.extension' => new \stdClass(),
+                'ok' => $this->extensionConfig(['a' => 1]),
+            ]
+        )->getPrivateData();
+
+        $this->assertSame(['ok' => ['a' => 1]], $private['extensions']);
+    }
+
+    public function testTheCacheableHalfCarriesTheTotalRowPolicy(): void
+    {
+        $policy = $this->createStub(TotalRowPolicy::class);
+        $policy->method('toArray')->willReturn(['hidden' => ['discount'], 'showTax' => true]);
+
+        $public = $this->viewModel(isLoggedIn: false, maskedId: 'guestmask123', totalRowPolicy: $policy)->getPublicConfig();
+
+        $this->assertSame(['hidden' => ['discount'], 'showTax' => true], $public['totalRowPolicy']);
+    }
+
+    public function testWithoutAPolicyTheClientGetsAnEmptyOne(): void
+    {
+        $public = $this->viewModel(isLoggedIn: false, maskedId: 'guestmask123')->getPublicConfig();
+
+        $this->assertSame([], $public['totalRowPolicy']);
+    }
+
     public function testAGuestHasNoAddressBook(): void
     {
         $private = $this->viewModel(isLoggedIn: false, maskedId: 'guestmask123')->getPrivateData();
@@ -501,6 +600,7 @@ class CheckoutConfigTest extends TestCase
         'currencyFormat',
         'context',
         'addresses',
+        'extensions',
     ];
 
     private function viewModel(
@@ -515,7 +615,9 @@ class CheckoutConfigTest extends TestCase
         array $quoteShipping = [],
         array $reCaptchaConfig = [],
         array $paymentConfig = [],
-        array $addressFields = []
+        array $addressFields = [],
+        array $extensions = [],
+        ?TotalRowPolicy $totalRowPolicy = null
     ): CheckoutConfig {
         return $this->checkoutConfig(
             $isLoggedIn,
@@ -529,7 +631,17 @@ class CheckoutConfigTest extends TestCase
             $quoteShipping,
             $reCaptchaConfig,
             $paymentConfig,
-            $addressFields
+            $addressFields,
+            $extensions,
+            $totalRowPolicy
         );
+    }
+
+    private function extensionConfig(array $config): CheckoutExtensionConfigInterface
+    {
+        $extension = $this->createStub(CheckoutExtensionConfigInterface::class);
+        $extension->method('getConfig')->willReturn($config);
+
+        return $extension;
     }
 }

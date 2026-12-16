@@ -26,6 +26,12 @@ class PlaceRedirect
 {
     public const string SESSION_KEY = 'mage_obsidian_place_redirect';
 
+    public const string POST_PAYMENT_KEY = 'mage_obsidian_handover_post';
+
+    public const string POST_SESSION_KEY = 'mage_obsidian_place_redirect_post';
+
+    private const string FIELD_NAME = '/^[A-Za-z0-9_.\[\]-]{1,128}$/';
+
     /**
      * @param CheckoutSession $checkoutSession
      */
@@ -41,7 +47,8 @@ class PlaceRedirect
      */
     public function remember(string $url): void
     {
-        $this->checkoutSession->setMageObsidianPlaceRedirect(trim($url) === '' ? null : trim($url));
+        $trimmed = trim($url);
+        $this->checkoutSession->setData(self::SESSION_KEY, $trimmed === '' ? null : $trimmed);
     }
 
     /**
@@ -52,5 +59,42 @@ class PlaceRedirect
     public function take(): string
     {
         return (string)$this->checkoutSession->getData(self::SESSION_KEY, true);
+    }
+
+    public function rememberPost(string $action, array $fields): void
+    {
+        $action = trim($action);
+        $this->checkoutSession->setData(
+            self::POST_SESSION_KEY,
+            $action === '' ? null : ['action' => $action, 'fields' => $this->sanitiseFields($fields)]
+        );
+    }
+
+    public function hasPost(): bool
+    {
+        return is_array($this->checkoutSession->getData(self::POST_SESSION_KEY));
+    }
+
+    public function takePost(): ?array
+    {
+        $post = $this->checkoutSession->getData(self::POST_SESSION_KEY, true);
+        if (!is_array($post) || !is_string($post['action'] ?? null) || !is_array($post['fields'] ?? null)) {
+            return null;
+        }
+
+        return ['action' => $post['action'], 'fields' => $post['fields']];
+    }
+
+    private function sanitiseFields(array $fields): array
+    {
+        $clean = [];
+        foreach ($fields as $name => $value) {
+            $name = (string)$name;
+            if (preg_match(self::FIELD_NAME, $name) === 1 && (is_scalar($value) || $value === null)) {
+                $clean[$name] = (string)$value;
+            }
+        }
+
+        return $clean;
     }
 }

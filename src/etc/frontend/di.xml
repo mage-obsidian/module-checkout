@@ -27,6 +27,13 @@
             </argument>
         </arguments>
     </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\CustomerData\FilterObsidianSections">
+        <arguments>
+            <argument name="obsidianOnlySections" xsi:type="array">
+                <item name="obsidian-checkout" xsi:type="string">obsidian-checkout</item>
+            </argument>
+        </arguments>
+    </type>
     <!--
       Keeps the checkout out of the page cache on the uncached paths (flag off,
       or ?obsidian_shell=0). See the plugin for why this is not a layout handle.
@@ -35,8 +42,28 @@
         <plugin name="mage_obsidian_checkout_uncacheable"
                 type="MageObsidian\Checkout\Plugin\Layout\MakeCheckoutUncacheable"/>
     </type>
+    <type name="Magento\Checkout\CustomerData\Cart">
+        <plugin name="mage_obsidian_strip_luma_extra_actions"
+                type="MageObsidian\Checkout\Plugin\CustomerData\StripLumaExtraActions"/>
+    </type>
+    <type name="Magento\Checkout\Block\Cart\Totals">
+        <plugin name="mage_obsidian_apply_total_row_policy"
+                type="MageObsidian\Checkout\Plugin\Cart\ApplyTotalRowPolicy"/>
+    </type>
+    <type name="Magento\Catalog\Block\ShortcutButtons">
+        <plugin name="mage_obsidian_strip_luma_shortcut_buttons"
+                type="MageObsidian\Checkout\Plugin\Catalog\StripLumaShortcutButtons"/>
+    </type>
+    <type name="MageObsidian\Checkout\Plugin\Catalog\StripLumaShortcutButtons">
+        <arguments>
+            <argument name="containers" xsi:type="array">
+                <item name="cart_extra_actions" xsi:type="string">cart.extra_actions</item>
+            </argument>
+        </arguments>
+    </type>
     <type name="MageObsidian\Checkout\Model\Payment\StoreScopedConfigProviders">
         <arguments>
+            <argument name="gate" xsi:type="object">MageObsidian\Checkout\Model\Shell\Gate</argument>
             <argument name="excluded" xsi:type="array">
                 <item name="checkout_default_config_provider" xsi:type="string">checkout_default_config_provider</item>
                 <item name="checkout_summary_config_provider" xsi:type="string">checkout_summary_config_provider</item>
@@ -56,7 +83,42 @@
             <argument name="configProviders" xsi:type="object">MageObsidian\Checkout\Model\Payment\StoreScopedConfigProviders</argument>
             <argument name="keyAliases" xsi:type="array">
                 <item name="paypalBillingAgreement" xsi:type="string">paypal_billing_agreement</item>
+                <item name="paypalExpress" xsi:type="string">paypal_express</item>
             </argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\Checkout\ViewModel\CheckoutConfig">
+        <arguments>
+            <argument name="totalRowPolicy" xsi:type="object">MageObsidian\Storefront\Model\Totals\TotalRowPolicy</argument>
+            <argument name="extensions" xsi:type="array"/>
+        </arguments>
+    </type>
+    <type name="MageObsidian\Checkout\Model\Handover\RedirectPolicy">
+        <arguments>
+            <argument name="allowedHosts" xsi:type="array"/>
+        </arguments>
+    </type>
+    <type name="MageObsidian\Checkout\Model\Handover\FormActionPolicy">
+        <arguments>
+            <argument name="collector" xsi:type="object">Magento\Csp\Model\CompositePolicyCollector</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\Checkout\Model\Payment\ScriptPolicy">
+        <arguments>
+            <argument name="allowedOrigins" xsi:type="array"/>
+        </arguments>
+    </type>
+    <type name="MageObsidian\Checkout\Model\Payment\HeaderAllowlist">
+        <arguments>
+            <argument name="allowed" xsi:type="array">
+                <item name="idempotency_key" xsi:type="string">X-Idempotency-Key</item>
+            </argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\Checkout\Model\Payment\RendererDescriptors">
+        <arguments>
+            <argument name="scriptPolicy" xsi:type="object">MageObsidian\Checkout\Model\Payment\ScriptPolicy</argument>
+            <argument name="headerAllowlist" xsi:type="object">MageObsidian\Checkout\Model\Payment\HeaderAllowlist</argument>
         </arguments>
     </type>
     <type name="MageObsidian\Checkout\Model\Payment\NeedsOwnUi">

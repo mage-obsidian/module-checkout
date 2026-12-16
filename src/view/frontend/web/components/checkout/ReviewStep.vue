@@ -8,6 +8,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useCheckout } from "MageObsidian_Checkout::js/useCheckout";
 import Agreements from "MageObsidian_Checkout::checkout/Agreements";
+import CheckoutSlot from "MageObsidian_Checkout::checkout/CheckoutSlot";
+import { CHECKOUT_SLOT_REVIEW } from "MageObsidian_Checkout::js/checkout-slots";
 import { mountReCaptcha } from "MageObsidian_Storefront::js/recaptcha";
 
 interface ReviewLabels {
@@ -106,7 +108,7 @@ const paymentTitle = (): string =>
                     {{ t("remove", "Remove") }}
                 </button>
             </div>
-            <form v-else class="flex flex-col gap-3 sm:flex-row sm:items-start" @submit.prevent="apply">
+            <form v-else data-recaptcha-managed="1" class="flex flex-col gap-3 sm:flex-row sm:items-start" @submit.prevent="apply">
                 <div class="flex flex-1 flex-col gap-1">
                     <label for="coupon-code" class="sr-only">{{ t("couponHeading", "Discount code") }}</label>
                     <input
@@ -139,7 +141,7 @@ const paymentTitle = (): string =>
 
         <section aria-labelledby="recap-heading">
             <h3 id="recap-heading" class="mb-4 font-mono text-xs uppercase tracking-label text-ink-soft">
-                {{ t("recapHeading", "Order review") }}
+                {{ t("recapHeading", "Order Review") }}
             </h3>
             <dl class="flex flex-col gap-2 text-sm text-ink-soft">
                 <div class="flex gap-2">
@@ -159,6 +161,16 @@ const paymentTitle = (): string =>
 
         <Agreements />
 
+        <section
+            v-if="checkout.selectedMethodTakesOver"
+            :data-checkout-slot-region="CHECKOUT_SLOT_REVIEW"
+            aria-live="polite"
+        >
+            <CheckoutSlot :name="CHECKOUT_SLOT_REVIEW">
+                <slot :name="CHECKOUT_SLOT_REVIEW" />
+            </CheckoutSlot>
+        </section>
+
         <div
             v-if="reCaptchaSettings"
             ref="reCaptchaEl"
@@ -175,7 +187,7 @@ const paymentTitle = (): string =>
                 class="btn btn--solid btn--lg btn--block lg:w-fit"
                 @click="checkout.placeOrder()"
             >
-                {{ checkout.placingOrder ? t("placing", "Placing order…") : t("placeOrder", "Place order") }}
+                {{ checkout.placingOrder ? t("placing", "Placing order…") : t("placeOrder", "Place Order") }}
             </button>
             <p v-if="shippingPending" data-shipping-pending aria-live="polite" class="font-mono text-xs text-ink-soft">
                 {{ shippingBusy
@@ -184,6 +196,6 @@ const paymentTitle = (): string =>
             </p>
         </div>
 
-        <p v-if="checkout.orderError" role="alert" class="font-mono text-sm text-sale">{{ checkout.orderError }}</p>
+        <p v-if="checkout.orderError" class="font-mono text-sm text-sale">{{ checkout.orderError }}</p>
     </div>
 </template>
